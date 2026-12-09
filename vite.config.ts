@@ -3,6 +3,10 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
-  server: { host: '0.0.0.0', strictPort: true },
+  server: {
+    host: 'localhost',
+    strictPort: true,
+    fs: { deny: ['.env', '.env.*', '*.{crt,pem}', '**/.git/**', '**/data/**', '**/problems.json', '**/problems.json.*.tmp'] },
+  },
   build: { outDir: 'dist', emptyOutDir: true },
 })

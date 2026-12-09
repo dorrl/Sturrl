@@ -6,25 +6,26 @@ import { Icon, Link, Notice } from './ui'
 type AnswerResult = Pick<Problem, 'attempts' | 'correctSubmissions' | 'solvedCount'> & {
   correct: boolean
   explanation?: string
+  explanationPhotos?: string[]
   error?: string
   viewer?: Viewer
 }
 type ReviewResult = Pick<Problem, 'reviewCount' | 'averageRating'> & { viewer: Viewer }
 
-function Gallery({ photos }: { photos: string[] }) {
+function Gallery({ photos, label }: { photos: string[]; label: string }) {
   const [index, setIndex] = useState(0)
   const dialog = useRef<HTMLDialogElement>(null)
   return <>
     <div className="gallery">{photos.map((photo, position) => <button className="gallery-thumb" type="button" key={position} onClick={() => {
       setIndex(position)
       dialog.current?.showModal()
-    }}><img src={photo} alt={'문제 사진 ' + (position + 1) + ' 확대'} loading="lazy" /></button>)}</div>
-    <dialog className="gallery-dialog" ref={dialog} aria-label="문제 사진 보기" onKeyDown={(event) => {
+    }}><img src={photo} alt={label + ' ' + (position + 1) + ' 확대'} loading="lazy" /></button>)}</div>
+    <dialog className="gallery-dialog" ref={dialog} aria-label={label + ' 보기'} onKeyDown={(event) => {
       if (event.key === 'ArrowLeft') setIndex((current) => Math.max(0, current - 1))
       if (event.key === 'ArrowRight') setIndex((current) => Math.min(photos.length - 1, current + 1))
     }}>
       <div className="gallery-controls"><span>사진 {index + 1} / {photos.length}</span><button className="icon-button" type="button" aria-label="사진 닫기" onClick={() => dialog.current?.close()}><Icon name="x" /></button></div>
-      <img src={photos[index]} alt={'문제 사진 ' + (index + 1)} />
+      <img src={photos[index]} alt={label + ' ' + (index + 1)} />
       {photos.length > 1 && <div className="gallery-controls gallery-navigation"><button className="button secondary" type="button" disabled={index === 0} onClick={() => setIndex(index - 1)}>이전 사진</button><button className="button secondary" type="button" disabled={index === photos.length - 1} onClick={() => setIndex(index + 1)}>다음 사진</button></div>}
     </dialog>
   </>
@@ -77,7 +78,7 @@ export function DetailPage({ id, navigate, back, bookmarks, toggleBookmark }: {
   const [detail, setDetail] = useState<Detail>()
   const [loadError, setLoadError] = useState('')
   const [revision, setRevision] = useState(0)
-  const [explanation, setExplanation] = useState<string>()
+  const [explanation, setExplanation] = useState<{ text: string; photos: string[] }>()
   const [answer, setAnswer] = useState('')
   const [answerError, setAnswerError] = useState('')
   const [answering, setAnswering] = useState(false)
@@ -114,7 +115,7 @@ export function DetailPage({ id, navigate, back, bookmarks, toggleBookmark }: {
         item: { ...current.item, attempts: result.attempts, correctSubmissions: result.correctSubmissions, solvedCount: result.solvedCount },
         viewer: result.viewer ?? current.viewer,
       })
-      if (result.correct) setExplanation(result.explanation ?? '')
+      if (result.correct) setExplanation({ text: result.explanation ?? '', photos: result.explanationPhotos ?? [] })
       else setAnswerError(result.error ?? '정답이 아니에요.')
     } catch (cause) { setAnswerError(errorMessage(cause)) }
     finally { setAnswering(false) }
@@ -167,7 +168,7 @@ export function DetailPage({ id, navigate, back, bookmarks, toggleBookmark }: {
           <h1>{item.title}</h1>
           <div className="detail-byline"><b>{item.author}</b><time dateTime={item.createdAt}>{date.format(new Date(item.createdAt))}</time></div>
           {item.description && <p className="problem-text">{item.description}</p>}
-          {!!item.photos?.length && <Gallery photos={item.photos} />}
+          {!!item.photos?.length && <Gallery label="문제 사진" photos={item.photos} />}
           <div className="detail-actions">
             <button className={'button secondary' + (saved ? ' is-saved' : '')} type="button" aria-label="보관함에 저장" aria-pressed={saved} onClick={() => toggleBookmark(item.id)}><Icon name="bookmark" filled={saved} /> {saved ? '저장됨' : '저장'}</button>
             <button className="button secondary" type="button" onClick={() => void shareProblem()}><Icon name="share" /> 링크 복사</button>
@@ -176,7 +177,12 @@ export function DetailPage({ id, navigate, back, bookmarks, toggleBookmark }: {
           {showShareUrl && <input className="share-url" aria-label="공유할 문제 주소" value={window.location.origin + window.location.pathname} onFocus={(event) => event.currentTarget.select()} readOnly />}
         </article>
         <section className={'panel answer-panel' + (explanation !== undefined ? ' answered' : '')} aria-labelledby="answer-title">
-          {explanation !== undefined ? <><h2 id="answer-title" role="status"><Icon name="check" /> 정답이에요!</h2><p className="problem-text">{explanation || '등록된 해설이 없어요.'}</p></>
+          {explanation !== undefined ? <>
+            <h2 id="answer-title" role="status"><Icon name="check" /> 정답이에요!</h2>
+            {explanation.text.trim() && <p className="problem-text">{explanation.text}</p>}
+            {explanation.photos.length > 0 && <Gallery label="해설 사진" photos={explanation.photos} />}
+            {!explanation.text.trim() && explanation.photos.length === 0 && <p className="problem-text">등록된 해설이 없어요.</p>}
+          </>
             : <><h2 id="answer-title"><Icon name="lock" /> 정답 제출</h2><p>{viewer.solved ? '정답을 다시 입력하면 해설을 볼 수 있어요.' : '정답을 맞히면 출제자가 남긴 해설이 열려요.'}</p>
               <form onSubmit={submitAnswer}><div className="answer-entry"><input aria-label="정답" value={answer} onChange={(event) => setAnswer(event.target.value)} maxLength={200} required autoComplete="off" placeholder="정답을 입력하세요" /><button className="button primary" type="submit" disabled={answering || !answer.trim()}>{answering ? '확인 중…' : '정답 확인'}</button></div>
                 {answerError && <Notice>{answerError}</Notice>}</form>
