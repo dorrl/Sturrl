@@ -1,10 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useEffectEvent, useId, useRef, useState, type FormEvent } from 'react'
 import { api, errorMessage, grades, jsonRequest, levels, problemPath, subjects, type Detail, type Navigate, type Problem } from './model'
 import { Icon, Link, Notice } from './ui'
 
 const maxOriginal = 100 * 1024 * 1024
 const maxCompressed = 4_200_000
 const maxPhotos = 5
+const maxUploadPhotoChars = 24_000_000
+type PhotoTarget = 'problem' | 'explanation'
 
 async function compressPhoto(file: File) {
   if (!file.type.startsWith('image/')) throw new Error('이미지 파일만 올릴 수 있어요.')
@@ -26,6 +28,33 @@ async function compressPhoto(file: File) {
   } finally { image.close() }
 }
 
+function PhotoUpload({ label, photos, busy, adding, error, onAdd, onRemove }: {
+  label: string
+  photos: string[]
+  busy: boolean
+  adding: boolean
+  error?: string
+  onAdd: (files: File[]) => void
+  onRemove: (index: number) => void
+}) {
+  const helpId = useId()
+  return <div className="upload-area" role="group" tabIndex={0} aria-label={label + ' 붙여넣기 영역'} aria-describedby={helpId}>
+    <label className="upload-label"><span><Icon name="image" /> {label} <span className="hint" aria-live="polite">({photos.length}/{maxPhotos})</span></span>
+      <input type="file" accept="image/*" multiple disabled={busy || photos.length >= maxPhotos} onChange={(event) => {
+        onAdd(Array.from(event.currentTarget.files ?? []))
+        event.currentTarget.value = ''
+      }} />
+    </label>
+    <p className="hint" id={helpId}>파일을 선택하거나 이 영역에서 사진을 붙여넣으세요. 최대 5장, 원본은 장당 100MB 미만이에요.</p>
+    {adding && <p className="hint" role="status">사진 크기를 줄이는 중이에요.</p>}
+    {error && <Notice>{error}</Notice>}
+    {photos.length > 0 && <div className="upload-previews">{photos.map((photo, index) => {
+      const name = label + ' ' + (index + 1)
+      return <div className="upload-preview" key={index}><img src={photo} alt={name} /><button className="icon-button" type="button" aria-label={name + ' 제거'} onClick={() => onRemove(index)}><Icon name="x" /></button></div>
+    })}</div>}
+  </div>
+}
+
 export function Composer({ navigate, back, problem, onSaved, onCancel }: {
   navigate: Navigate
   back: string
@@ -34,37 +63,80 @@ export function Composer({ navigate, back, problem, onSaved, onCancel }: {
   onCancel?: () => void
 }) {
   const [photos, setPhotos] = useState(problem?.photos ?? [])
-  const [adding, setAdding] = useState(false)
+  const [explanationPhotos, setExplanationPhotos] = useState<string[]>([])
+  const [adding, setAdding] = useState<PhotoTarget | null>(null)
+  const processingPhotos = useRef(false)
   const [saving, setSaving] = useState(false)
-  const [photoError, setPhotoError] = useState('')
+  const [photoErrors, setPhotoErrors] = useState<Partial<Record<PhotoTarget, string>>>({})
   const [error, setError] = useState('')
   const [changeSolution, setChangeSolution] = useState(!problem)
 
-  async function addPhotos(files: File[]) {
-    if (files.length === 0 || files.length + photos.length > maxPhotos) {
-      if (files.length) setPhotoError('사진은 최대 5장까지 올릴 수 있어요.')
+  async function addPhotos(target: PhotoTarget, files: File[]) {
+    if (!files.length || saving) return
+    const setPhotoError = (message: string) => setPhotoErrors((current) => ({ ...current, [target]: message }))
+    const existing = target === 'problem' ? photos : explanationPhotos
+    const setAttachments = target === 'problem' ? setPhotos : setExplanationPhotos
+    if (files.length + existing.length > maxPhotos) {
+      setPhotoError('사진은 최대 5장까지 올릴 수 있어요.')
       return
     }
-    setAdding(true)
+    if (processingPhotos.current) {
+      setPhotoError('사진을 첨부하는 중이에요. 잠시 후 다시 붙여넣어 주세요.')
+      return
+    }
+    processingPhotos.current = true
+    setAdding(target)
     setPhotoError('')
     try {
       const compressed: string[] = []
       for (const file of files) compressed.push(await compressPhoto(file))
-      setPhotos((current) => [...current, ...compressed])
+      setAttachments((current) => [...current, ...compressed])
     } catch (cause) { setPhotoError(errorMessage(cause)) }
-    finally { setAdding(false) }
+    finally {
+      processingPhotos.current = false
+      setAdding(null)
+    }
   }
+
+  const pastePhotos = useEffectEvent((event: ClipboardEvent) => {
+    const clipboard = event.clipboardData
+    const target = event.target
+    if (!clipboard || event.defaultPrevented || saving || (target instanceof HTMLInputElement && target.type === 'password')) return
+    let files = Array.from(clipboard.files).filter((file) => file.type.startsWith('image/'))
+    if (!files.length) {
+      files = Array.from(clipboard.items)
+        .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+        .map((item) => item.getAsFile())
+        .filter((file) => file !== null)
+    }
+    if (!files.length) return
+    event.preventDefault()
+    const isExplanation = changeSolution && target instanceof Element && target.closest('[data-explanation]')
+    void addPhotos(isExplanation ? 'explanation' : 'problem', files)
+  })
+
+  useEffect(() => {
+    const onPaste = (event: ClipboardEvent) => pastePhotos(event)
+    document.addEventListener('paste', onPaste)
+    return () => document.removeEventListener('paste', onPaste)
+  }, [])
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (saving || adding) return
+    if (saving || processingPhotos.current) return
+    const changedPhotos = !problem || photos !== problem.photos ? { photos } : {}
+    const solutionAttachments = changeSolution ? { explanationPhotos } : {}
+    const uploadPhotos = [...(changedPhotos.photos ?? []), ...(solutionAttachments.explanationPhotos ?? [])]
+    if (uploadPhotos.reduce((size, photo) => size + photo.length, 0) > maxUploadPhotoChars) {
+      setError('한 번에 올리는 사진 용량이 너무 커요. 사진 수를 줄인 뒤 다시 시도해 주세요.')
+      return
+    }
+    const values = Object.fromEntries(new FormData(event.currentTarget))
     setSaving(true)
     setError('')
-    const values = Object.fromEntries(new FormData(event.currentTarget))
-    const changedPhotos = !problem || photos !== problem.photos ? { photos } : {}
     try {
       const detail = await api<Detail>(problem ? '/problems/' + encodeURIComponent(problem.id) : '/problems',
-        jsonRequest(problem ? 'PUT' : 'POST', { ...values, difficulty: Number(values.difficulty), ...changedPhotos }))
+        jsonRequest(problem ? 'PUT' : 'POST', { ...values, difficulty: Number(values.difficulty), ...changedPhotos, ...solutionAttachments }))
       if (onSaved) onSaved(detail)
       else navigate(problemPath(detail.item.id))
     } catch (cause) { setError(errorMessage(cause)) }
@@ -87,24 +159,18 @@ export function Composer({ navigate, back, problem, onSaved, onCancel }: {
             <label>난이도<select name="difficulty" defaultValue={problem?.difficulty ?? 3}>{levels.map((item) => <option key={item} value={item}>{item} / 5</option>)}</select></label>
           </div>
           <label>작성자<input name="author" defaultValue={problem?.author ?? '익명'} required maxLength={30} /></label>
-          <div className="upload-area">
-            <label className="upload-label"><span><Icon name="image" /> 문제 사진 <span className="hint">({photos.length}/{maxPhotos})</span></span>
-              <input type="file" accept="image/*" multiple disabled={adding || photos.length >= maxPhotos} onChange={(event) => {
-                void addPhotos(Array.from(event.currentTarget.files ?? []))
-                event.currentTarget.value = ''
-              }} />
-            </label>
-            <p className="hint">{adding ? '사진 크기를 줄이는 중이에요.' : '최대 5장, 원본은 장당 100MB 미만'}</p>
-            {photoError && <Notice>{photoError}</Notice>}
-            {photos.length > 0 && <div className="upload-previews">{photos.map((photo, index) => <div className="upload-preview" key={index}><img src={photo} alt={'첨부 사진 ' + (index + 1)} /><button className="icon-button" type="button" aria-label={'첨부 사진 ' + (index + 1) + ' 제거'} onClick={() => setPhotos((items) => items.filter((_, position) => position !== index))}><Icon name="x" /></button></div>)}</div>}
-          </div>
+          <PhotoUpload label="문제 사진" photos={photos} busy={adding !== null} adding={adding === 'problem'} error={photoErrors.problem}
+            onAdd={(files) => void addPhotos('problem', files)} onRemove={(index) => setPhotos((items) => items.filter((_, position) => position !== index))} />
         </fieldset>
-        <fieldset className="form-section" disabled={saving}>
+        <fieldset className="form-section" disabled={saving} data-explanation>
           <legend>정답과 해설</legend>
           {problem && <label className="check-label"><input type="checkbox" checked={changeSolution} onChange={(event) => setChangeSolution(event.target.checked)} /> 정답과 해설 새로 입력하기</label>}
           {changeSolution && <>
+            {problem && <p className="hint">저장하면 기존 해설과 해설 사진이 새 첨부 내용으로 교체돼요.</p>}
             <label>정답<input name="answer" required maxLength={200} autoComplete="off" placeholder="정답으로 인정할 표현을 입력하세요" /></label>
             <label>해설 <span className="hint">(선택)</span><textarea name="explanation" maxLength={10000} rows={4} placeholder="정답이 나오는 과정을 적어 주세요." /></label>
+            <PhotoUpload label="해설 사진" photos={explanationPhotos} busy={adding !== null} adding={adding === 'explanation'} error={photoErrors.explanation}
+              onAdd={(files) => void addPhotos('explanation', files)} onRemove={(index) => setExplanationPhotos((items) => items.filter((_, position) => position !== index))} />
           </>}
         </fieldset>
         <fieldset className="form-section" disabled={saving}>
@@ -116,7 +182,7 @@ export function Composer({ navigate, back, problem, onSaved, onCancel }: {
         <div className="form-actions">
           {onCancel ? <button className="button secondary" type="button" onClick={onCancel} disabled={saving}>취소</button>
             : <Link className="button secondary" href={back} navigate={navigate}>취소</Link>}
-          <button className="button primary" type="submit" disabled={saving || adding}>{saving ? '저장 중…' : problem ? '수정 저장' : '문제 올리기'}</button>
+          <button className="button primary" type="submit" disabled={saving || adding !== null}>{saving ? '저장 중…' : problem ? '수정 저장' : '문제 올리기'}</button>
         </div>
       </form>
     </section>
